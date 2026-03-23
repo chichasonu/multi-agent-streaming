@@ -1,0 +1,113 @@
+# =============================================================================
+# Multi-Datacenter Docker Compose Override
+# =============================================================================
+# Simulates a 3-datacenter deployment for testing failover.
+#
+# Usage:
+#   docker-compose -f docker-compose.yml -f docker-compose.multi-dc.yml up -d
+#
+# This creates 3 API instances representing 3 datacenters, each pointing
+# to each other as peers. When one goes down, requests failover seamlessly.
+
+version: "3.9"
+
+services:
+  # ---------------------------------------------------------------------------
+  # Datacenter 1 (Primary)
+  # ---------------------------------------------------------------------------
+  api-dc1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-agent-api-dc1
+    ports:
+      - "8010:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-openai/gpt-4o}
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/multi_agent_db
+      - DATACENTER_ID=dc-1
+      - DATACENTER_PEERS=http://api-dc2:8000,http://api-dc3:8000
+      - LOG_LEVEL=INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - agent-network
+
+  # ---------------------------------------------------------------------------
+  # Datacenter 2
+  # ---------------------------------------------------------------------------
+  api-dc2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-agent-api-dc2
+    ports:
+      - "8020:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-openai/gpt-4o}
+      - REDIS_URL=redis://redis:6379/1
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/multi_agent_db
+      - DATACENTER_ID=dc-2
+      - DATACENTER_PEERS=http://api-dc1:8000,http://api-dc3:8000
+      - LOG_LEVEL=INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - agent-network
+
+  # ---------------------------------------------------------------------------
+  # Datacenter 3
+  # ---------------------------------------------------------------------------
+  api-dc3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-agent-api-dc3
+    ports:
+      - "8030:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-openai/gpt-4o}
+      - REDIS_URL=redis://redis:6379/2
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/multi_agent_db
+      - DATACENTER_ID=dc-3
+      - DATACENTER_PEERS=http://api-dc1:8000,http://api-dc2:8000
+      - LOG_LEVEL=INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - agent-network
+
+  # ---------------------------------------------------------------------------
+  # HAProxy Load Balancer (simulates DNS-based failover)
+  # ---------------------------------------------------------------------------
+  loadbalancer:
+    image: haproxy:2.9-alpine
+    container_name: multi-agent-lb
+    ports:
+      - "80:80"
+      - "8404:8404"  # Stats page
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      - api-dc1
+      - api-dc2
+      - api-dc3
+    restart: unless-stopped
+    networks:
+      - agent-network
