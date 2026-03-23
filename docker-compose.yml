@@ -1,0 +1,152 @@
+# =============================================================================
+# Multi-Agent Streaming System - Docker Compose
+# =============================================================================
+# Starts all services: API, Redis, PostgreSQL, and A2A agent servers
+#
+# Usage:
+#   docker-compose up -d              # Start all services
+#   docker-compose up -d --scale api=3  # Scale API across 3 instances
+#   docker-compose logs -f api        # Follow API logs
+#   docker-compose down               # Stop all services
+
+version: "3.9"
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL - Long-term conversation storage
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: multi-agent-postgres
+    environment:
+      POSTGRES_DB: multi_agent_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent-network
+
+  # ---------------------------------------------------------------------------
+  # Redis - Session storage and caching
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: multi-agent-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent-network
+
+  # ---------------------------------------------------------------------------
+  # Main API Server
+  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-agent-api
+    ports:
+      - "8000:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-openai/gpt-4o}
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/multi_agent_db
+      - DATACENTER_ID=${DATACENTER_ID:-dc-1}
+      - DATACENTER_PEERS=${DATACENTER_PEERS:-}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - ENABLE_OTEL_TRACING=${ENABLE_OTEL_TRACING:-false}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+      - TOKEN_COMPRESSION_ENABLED=${TOKEN_COMPRESSION_ENABLED:-true}
+      - MAX_CONVERSATION_TOKENS=${MAX_CONVERSATION_TOKENS:-4000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - agent-network
+
+  # ---------------------------------------------------------------------------
+  # Cards A2A Agent Server
+  # ---------------------------------------------------------------------------
+  cards-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-agent-cards
+    ports:
+      - "8001:8001"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-openai/gpt-4o}
+      - CARDS_AGENT_PORT=8001
+    command: ["python", "-m", "app.a2a_servers", "cards"]
+    restart: unless-stopped
+    networks:
+      - agent-network
+
+  # ---------------------------------------------------------------------------
+  # Transaction A2A Agent Server
+  # ---------------------------------------------------------------------------
+  transaction-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-agent-transactions
+    ports:
+      - "8002:8002"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-openai/gpt-4o}
+      - TRANSACTION_AGENT_PORT=8002
+    command: ["python", "-m", "app.a2a_servers", "transactions"]
+    restart: unless-stopped
+    networks:
+      - agent-network
+
+  # ---------------------------------------------------------------------------
+  # Orchestrator A2A Agent Server
+  # ---------------------------------------------------------------------------
+  orchestrator-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-agent-orchestrator
+    ports:
+      - "8003:8003"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-openai/gpt-4o}
+      - ORCHESTRATOR_AGENT_PORT=8003
+    command: ["python", "-m", "app.a2a_servers", "orchestrator"]
+    restart: unless-stopped
+    networks:
+      - agent-network
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  agent-network:
+    driver: bridge
